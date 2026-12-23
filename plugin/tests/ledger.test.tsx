@@ -424,6 +424,40 @@ test('a fence under the heading, or a second one under an item, is not named by 
   await pane.unmount()
 })
 
+test('two folders of the same name keep separate ledgers', async ($, on) => {
+  const stored = { 'open:/a/app': [{ id: 'a', at: 0, text: 'ours' }], 'open:/b/app': [{ id: 'b', at: 0, text: 'theirs' }] }
+  engine(on, stored, 0, () => '/a/app')
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['ours'])
+  await pane.unmount()
+})
+
+test('a run that differs from an item’s command in case or in the spaces inside it checks nothing off', async ($, on) => {
+  engine(on, OWED)
+  shell(on)
+  await call($, 'Git push origin main')
+  await call($, 'git push  origin main')
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['push it', 'git push origin main', 'log in', 'claude /login', 'restart the app'])
+  await pane.unmount()
+})
+
+test('a fence straight under the heading starts an item, named by the unbulleted line after it', async ($, on) => {
+  engine(on)
+  await $.turn.complete(turn('**等你動手**\n```bash\nmake ship\n```\nship the release'))
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['ship the release', 'make ship'])
+  await pane.unmount()
+})
+
+test('a line that only starts with the heading is not the heading', async ($, on) => {
+  engine(on)
+  await $.turn.complete(turn('**等你動手** none\n- not an item'))
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['Nothing owed.'])
+  await pane.unmount()
+})
+
 test('the heading option decides which block is kept and names the band', { options: { heading: '## Your turn' } }, async ($, on) => {
   engine(on)
   await $.turn.complete(turn('**等你動手**\n- not kept'))
