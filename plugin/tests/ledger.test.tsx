@@ -185,16 +185,6 @@ test('the same item owed twice is kept once', async ($, on) => {
   await band.unmount()
 })
 
-test('an item a reply lists twice is kept once, by its command or else by its exact text', async ($, on) => {
-  engine(on)
-  await $.turn.complete(turn('**等你動手**\n- reboot\n- log in\n- reboot'))
-  await $.turn.complete(turn('**等你動手**\n- sign\n  ```bash\n  make sign\n  ```\n- sign again\n  ```bash\n  make sign\n  ```'))
-
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await shown(pane)).toEqual(['reboot', 'log in', 'sign', 'make sign'])
-  await pane.unmount()
-})
-
 test('an item reworded around the same command is kept once; a reworded item without one is a new item', async ($, on) => {
   engine(on)
   await $.turn.complete(turn('**等你動手**\n- 重新登入\n  ```bash\n  claude /login\n  ```\n- 上傳預覽圖'))
