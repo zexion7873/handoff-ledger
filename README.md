@@ -58,7 +58,9 @@ Everything after the heading's last occurrence in the reply:
 
 - each bulleted or numbered line is an item
 - a fenced block is the command of the item above it; a fenced block with no
-  item above it starts one, named by the next plain line
+  item above it, or under an item that already has a command, starts one. The
+  next line names it when that line has no bullet; a bulleted line is the next
+  item, and the block is then listed by its command alone
 - in a bulleted block, a line with no bullet is the reason for the item above it
 - in a block with no bullets at all, every line is an item
 
