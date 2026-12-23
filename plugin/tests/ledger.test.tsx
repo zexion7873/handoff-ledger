@@ -31,15 +31,20 @@ const PANE = {
 
 const DAY = 86_400_000
 
-const engine = (on: On, entries: Record<string, unknown> = {}, now = 0, cwd = () => '/repo') => {
-  mock.store(on, entries)
-  mock.clock(on, { now })
+const engine = (on: On, entries: Record<string, unknown> = {}, now = 0, cwd = () => '/repo', hasStore = true) => {
+  if (hasStore) mock.store(on, entries)
+  const clock = mock.clock(on, { now })
   on('session.cwd', () => ({ value: cwd() }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('command.register', () => ({ value: { command: 'handoffs' } }))
-  const ui = { calls: [] as string[], isShown: undefined as boolean | undefined }
+  const commands: string[] = []
+  on('command.register', (_, e) => {
+    commands.push(e.name)
+    return { value: { command: 'handoffs' } }
+  })
+  const ui = { calls: [] as string[], titles: [] as string[], commands, clock, isShown: undefined as boolean | undefined, hasHiddenNeighbour: false }
   on('ui.open', (_, e) => {
     ui.calls.push(`open ${e.id}`)
+    ui.titles.push(String(e.title))
     return { value: { isPlaced: true } }
   })
   on('ui.close', (_, e) => {
@@ -47,7 +52,10 @@ const engine = (on: On, entries: Record<string, unknown> = {}, now = 0, cwd = ()
     return { value: undefined }
   })
   on('ui.panes', () => ({
-    value: ui.isShown === undefined ? [] : [{ id: 'handoffs', title: '等你動手', isShown: ui.isShown, isFocused: false, isPlaced: true }],
+    value: [
+      ...(ui.hasHiddenNeighbour ? [{ id: 'other', title: 'other', isShown: false, isFocused: false, isPlaced: true }] : []),
+      ...(ui.isShown === undefined ? [] : [{ id: 'handoffs', title: '等你動手', isShown: ui.isShown, isFocused: false, isPlaced: true }]),
+    ],
   }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('ui.render', ($, e) => {
@@ -80,7 +88,7 @@ const REPLY = [
 
 test('a reply’s hand-off block lands in the band count and the pane', async ($, on) => {
   engine(on)
-  await $.turn.complete(turn(REPLY))
+  expect(await $.turn.complete(turn(REPLY))).toEqual({ text: REPLY })
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const band = await $.ui.mount({ ...BAND, surface })
@@ -125,7 +133,10 @@ test('with only the engine beneath, the button is not put in a row', async ($, o
 
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await band.find({ key: 'handoffs' })).toBeDefined()
+  expect(await band.find({ type: 'Text', text: /^beneath$/ })).toBeDefined()
   expect(await rows(band)).toHaveLength(0)
+  const holders = (await band.findAll({ type: 'Box' })).filter(b => (b as unknown as { children: { type?: string }[] }).children.some(c => c.type === 'engine'))
+  expect(holders.map(b => b.props.flexDirection)).toEqual(['column'])
   await band.unmount()
 })
 
@@ -147,8 +158,10 @@ test('the button and /handoffs bring the pane forward: one open behind another t
   await band.unmount()
 
   ui.calls.length = 0
-  await $.command.run({ command: 'handoffs', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 120 } })
+  const answer = await $.command.run({ command: 'handoffs', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 120 } })
   expect(ui.calls).toEqual(['close handoffs', 'open handoffs'])
+  expect(answer).toEqual({ text: 'Hand-off ledger opened.' })
+  expect(ui.titles).toEqual(['等你動手', '等你動手', '等你動手', '等你動手'])
 })
 
 test('nothing is kept from a reply without the block, or from a subagent’s', async ($, on) => {
@@ -196,10 +209,11 @@ test('a new session reads this repo’s ledger, with each item’s age, and Done
     'open:/elsewhere': [{ id: 'c', at: 0, text: 'not ours' }],
   }
   engine(on, stored, 3 * DAY + 1000)
-  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  expect(await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })).toEqual({ cwd: '/repo' })
 
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await shown(pane)).toEqual(['old one', '3d ago', 'fresh one'])
+  expect((await pane.find({ key: 'done-a' }))?.props.label).toBe('Done')
   await pane.press({ key: 'done-a' })
   expect(await shown(pane)).toEqual(['fresh one'])
   await pane.unmount()
@@ -304,6 +318,8 @@ test('a run that failed, was refused, or only holds the command checks nothing o
   await call($, 'git push origin main')
   await call($, 'claude /login')
   await call($, 'cd /repo && git push origin main')
+  await call($, 'git push origin main --force-with-lease')
+  await call($, 'git push')
   await call($, 'restart the app')
 
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -391,5 +407,239 @@ test('a session started in another folder and then moved to a repo shows that re
 
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await band.find({ key: 'handoffs' }))?.props.label).toBe('✋ 等你動手 1')
+  await band.unmount()
+})
+
+test('a session registers /handoffs', async ($, on) => {
+  const ui = engine(on)
+  await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true })
+  expect(ui.commands).toEqual(['handoffs'])
+})
+
+test('another command and another pane are left alone, and a hidden pane that is not the ledger’s closes nothing', async ($, on) => {
+  const ui = engine(on, OWED)
+  on('command.run', () => ({ text: 'theirs' }))
+
+  expect(await $.command.run({ command: 'other', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 120 } })).toEqual({ text: 'theirs' })
+  expect(ui.calls).toEqual([])
+
+  const other = await $.ui.mount({ ...PANE, requestId: 'other', surface: 'desktop' })
+  expect(await shown(other)).toEqual(['beneath'])
+  expect(await other.findAll({ type: 'Button' })).toHaveLength(0)
+  await other.unmount()
+
+  ui.isShown = true
+  ui.hasHiddenNeighbour = true
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await band.press({ key: 'handoffs' })
+  expect(ui.calls).toEqual(['open handoffs'])
+  await band.unmount()
+})
+
+test('the button gives way to a survey, and what is beneath stays', async ($, on) => {
+  engine(on, OWED)
+
+  const band = await $.ui.mount({ ...BAND, props: { ...BAND.props, hasSurvey: true }, surface: 'desktop' })
+  expect(await band.find({ key: 'handoffs' })).toBeUndefined()
+  expect(await band.find({ type: 'Text', text: /^beneath$/ })).toBeDefined()
+  await band.unmount()
+})
+
+test('a button and a pane already on screen show what a later reply adds', async ($, on) => {
+  engine(on)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await band.find({ key: 'handoffs' })).toBeUndefined()
+  expect(await shown(pane)).toEqual(['Nothing owed.'])
+
+  await $.turn.complete(turn('**等你動手**\n- 上傳預覽圖'))
+  expect((await band.find({ key: 'handoffs' }))?.props.label).toBe('✋ 等你動手 1')
+  expect(await shown(pane)).toEqual(['上傳預覽圖'])
+  await band.unmount()
+  await pane.unmount()
+})
+
+test('only what follows the last line that is exactly the heading is kept, spaces around it aside', async ($, on) => {
+  engine(on)
+  await $.turn.complete(
+    turn(['End with **等你動手**.', '**等你動手**', '- quoted example', '', '  **等你動手**  ', '- real one', '- 貼上 **等你動手** 這一行'].join('\n')),
+  )
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['real one', '貼上 **等你動手** 這一行'])
+  await pane.unmount()
+})
+
+test('star and numbered lines are items, without their markers', async ($, on) => {
+  engine(on)
+  await $.turn.complete(turn(['**等你動手**', '* star', '1. one', '10. ten', '-  wide'].join('\n')))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['star', 'one', 'ten', 'wide'])
+  await pane.unmount()
+})
+
+test('in a block with no bullets every line is an item, kept as written', async ($, on) => {
+  engine(on)
+  await $.turn.complete(turn(['**等你動手**', '**重啟** app', '-v 旗標要拿掉', '改 a - b', '2.5 版要升', '`brew upgrade` 一下'].join('\n')))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['**重啟** app', '-v 旗標要拿掉', '改 a - b', '2.5 版要升', '`brew upgrade` 一下'])
+  await pane.unmount()
+})
+
+test('a command of several lines keeps its line breaks, blank lines and indentation inside the fence', async ($, on) => {
+  engine(on)
+  await $.turn.complete(turn(['**等你動手**', '- write it', '  ```bash', "  cat > a <<'E'", '    indented', '', '  last', 'E', '  ```'].join('\n')))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['write it', "cat > a <<'E'\n  indented\n\nlast\nE"])
+  await pane.unmount()
+})
+
+test('every unmarked line under a bulleted item is part of its why', async ($, on) => {
+  engine(on)
+  await $.turn.complete(turn(['**等你動手**', '- deploy', '  the token expires tonight', '  and only you hold it'].join('\n')))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['deploy', 'the token expires tonight and only you hold it'])
+  await pane.unmount()
+})
+
+test('Done removes the pressed item only, though others share its text or its reply', async ($, on) => {
+  const ui = engine(on)
+  await $.turn.complete(turn(['**等你動手**', '- 重跑', '  ```', '  make a', '  ```', '- 重跑', '  ```', '  make b', '  ```'].join('\n')))
+  await ui.clock.advance(1000)
+  await $.turn.complete(turn('**等你動手**\n- 第三件'))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const first = await pane.find({ type: 'Button', text: /^Done$/ })
+  await pane.press({ key: String(first?.key) })
+  expect(await shown(pane)).toEqual(['重跑', 'make b', '第三件'])
+  await pane.unmount()
+})
+
+test('an item’s age counts from the reply that left it', async ($, on) => {
+  const ui = engine(on, {}, 3 * DAY)
+  await $.turn.complete(turn('**等你動手**\n- 上傳預覽圖'))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['上傳預覽圖'])
+  await pane.unmount()
+
+  await ui.clock.advance(DAY)
+  const later = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(later)).toEqual(['上傳預覽圖', '1d ago'])
+  await later.unmount()
+})
+
+test('an age is counted in whole days, from the first full one', async ($, on) => {
+  const stored = {
+    'open:/repo': [
+      { id: 'a', at: DAY, text: 'a day' },
+      { id: 'b', at: DAY + 1, text: 'just short of a day' },
+      { id: 'c', at: 1, text: 'just short of two' },
+    ],
+  }
+  engine(on, stored, 2 * DAY)
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['a day', '1d ago', 'just short of a day', 'just short of two', '1d ago'])
+  await pane.unmount()
+})
+
+test('Copy command puts that item’s command on the clipboard of the surface pressed', async ($, on) => {
+  engine(on, OWED)
+  const copied: unknown[] = []
+  on('ui.copy', (_, e) => {
+    copied.push({ text: e.text, surface: e.surface })
+    return { value: { isCopied: true } }
+  })
+
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    await pane.press({ key: 'copy-b' })
+    await pane.unmount()
+  }
+  expect(copied).toEqual([
+    { text: 'claude /login', surface: 'desktop' },
+    { text: 'claude /login', surface: 'terminal' },
+  ])
+})
+
+test('spaces around an item’s command do not keep its run from checking it off', async ($, on) => {
+  engine(on, { 'open:/repo': [{ id: 'a', at: 0, text: 'push it', command: '  git push origin main  ' }] })
+  shell(on)
+  await call($, 'git push origin main')
+
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ key: 'handoffs' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('another tool running an item’s command checks nothing off', async ($, on) => {
+  engine(on, OWED)
+  shell(on)
+  await ($.tool.call as (input: { tool: 'Monitor'; command: string }) => Promise<unknown>)({ tool: 'Monitor', command: 'git push origin main' })
+
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await band.find({ key: 'handoffs' }))?.props.label).toBe('✋ 等你動手 3')
+  await band.unmount()
+})
+
+test('a reply with nothing owed and a run of no item’s command leave an armed Clear all armed', async ($, on) => {
+  engine(on, OWED)
+  shell(on)
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'clear' })
+  await $.turn.complete(turn('All done, nothing owed.'))
+  expect((await pane.find({ key: 'clear' }))?.props.label).toBe('Clear all 3?')
+  await call($, 'ls')
+  expect((await pane.find({ key: 'clear' }))?.props.label).toBe('Clear all 3?')
+  await pane.unmount()
+})
+
+test('a stored value that is not a list reads as an empty ledger', async ($, on) => {
+  engine(on, { 'open:/repo': 'junk' })
+
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await band.find({ key: 'handoffs' })).toBeUndefined()
+  await band.unmount()
+})
+
+test('two replies that finish together both keep their items', async ($, on) => {
+  engine(on)
+  await Promise.all([$.turn.complete(turn('**等你動手**\n- 甲')), $.turn.complete(turn('**等你動手**\n- 乙'))])
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toEqual(['甲', '乙'])
+  await pane.unmount()
+})
+
+test('a write that fails does not stop the ones after it', async ($, on) => {
+  engine(on, {}, 0, undefined, false)
+  const data: Record<string, unknown> = {}
+  let failures = 1
+  on('store.get', (_, e) => ({ value: data[e.key] }))
+  on('store.set', (_, e) => {
+    if (failures-- > 0) throw new Error('disk full')
+    data[e.key] = e.value
+    return { value: undefined }
+  })
+  await $.turn.complete(turn('**等你動手**\n- 甲'))
+  await $.turn.complete(turn('**等你動手**\n- 乙'))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shown(pane)).toContain('乙')
+  await pane.unmount()
+})
+
+test('the heading option is matched with its surrounding spaces trimmed, and named without the markdown around it', { options: { heading: '  __Your_turn #2__  ' } }, async ($, on) => {
+  engine(on)
+  await $.turn.complete(turn('__Your_turn #2__\n- push the branch'))
+
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await band.find({ key: 'handoffs' }))?.props.label).toBe('✋ Your_turn #2 1')
   await band.unmount()
 })

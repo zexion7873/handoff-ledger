@@ -23,7 +23,9 @@ Each is pinned by a test in `plugin/tests/ledger.test.tsx`.
 - **Read the ledger at each draw.** The store is the ledger; the `tick` atom only
   redraws its readers. A desktop session starts in a spare folder and gets its
   real cwd afterwards, with no `session.start` after the move, so a list read
-  at `session.start` is the wrong repo's.
+  at `session.start` is the wrong repo's. The pane's own `tick` read has no
+  test: every write also sets `armed`, which the pane reads, and in the harness
+  that write alone redraws it.
 - **Ignore subagent turns.** A `turn.complete` with an `agentId` is a
   subagent's report, not a reply the user reads.
 - **Check an item off only on a press or on proof.** Proof is one thing: a
