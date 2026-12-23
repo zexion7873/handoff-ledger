@@ -106,7 +106,7 @@ export const register: Register = (on, options) => {
       ...list,
       ...found
         // A command is the item's identity: a reply rewords the line beside it.
-        .filter(f => !list.some(o => o.command === f.command && (f.command !== undefined || o.text === f.text)))
+        .filter((f, i) => ![...list, ...found.slice(0, i)].some(o => o.command === f.command && (f.command !== undefined || o.text === f.text)))
         .map((f, i) => ({ ...f, id: `${at}-${i}`, at })),
     ])
     return r

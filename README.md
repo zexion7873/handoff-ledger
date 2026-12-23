@@ -66,7 +66,8 @@ Everything after the heading's last occurrence in the reply:
 
 An item is not added twice: one with a command matches an open item with the
 same command, however the line beside it is worded, and one without a command
-matches on its exact text.
+matches on its exact text. That holds inside one reply too, so a step a reply
+lists twice (`reboot`, `log in`, `reboot`) is kept once.
 Replies from subagents are ignored.
 
 ## Install
