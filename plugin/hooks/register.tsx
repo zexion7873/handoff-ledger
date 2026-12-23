@@ -46,7 +46,7 @@ const parse = (answer: string, heading: string): Draft[] => {
     const marked = text !== line
     listed ||= marked
     const last = found.at(-1)
-    if (last !== undefined && last.text === '') last.text = text
+    if (last !== undefined && last.text === '' && !marked) last.text = text
     // In a bulleted block an unmarked line is the item's why, not a new item.
     else if (listed && !marked && last !== undefined) last.note = last.note === undefined ? text : `${last.note} ${text}`
     else found.push({ text })
@@ -171,7 +171,7 @@ export const register: Register = (on, options) => {
           const { command, note } = item
           return (
             <Box flexDirection="column">
-              <Markdown text={item.text} />
+              {item.text !== '' && <Markdown text={item.text} />}
               {days >= 1 && <Text dimColor>{days}d ago</Text>}
               {note !== undefined && <Markdown dimColor text={note} />}
               {command !== undefined && <Text dimColor>{command}</Text>}
